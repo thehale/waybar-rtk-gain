@@ -1,0 +1,203 @@
+#!/bin/bash
+#
+# Copyright (c) 2026 Joseph Hale
+#
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at http://mozilla.org/MPL/2.0/.
+#
+# Report this week's RTK token savings as a Waybar JSON module.
+# Usage: waybar-rtk-gain
+
+set -euo pipefail
+
+main() {
+  local row
+  row=$(current_week_row)
+
+  if [[ -z "$row" ]]; then
+    render "" "" "empty"
+  else
+    render "RTK $(bar_text "$row")" "$(tooltip "$row")" "active"
+  fi
+}
+
+# Columns: week_start,week_end,commands,input_tokens,output_tokens,saved_tokens,savings_pct,total_time_ms,avg_time_ms
+current_week_row() {
+  rtk gain --weekly --format csv 2>/dev/null | grep "^$(monday)," | tail -1 || true
+}
+
+monday() {
+  date -d "-$(($(date +%u) - 1)) days" +%F
+}
+
+bar_text() {
+  local row=$1
+
+  printf '%s×' "$(ratio "$(raw_tokens "$row")" "$(sent_tokens "$row")")"
+}
+
+tooltip() {
+  local row=$1
+
+  local raw sent
+  raw=$(raw_tokens "$row")
+  sent=$(sent_tokens "$row")
+
+  # Ledger subtraction rather than rtk's saved_tokens, which floors per-command
+  # savings at zero and so runs slightly above raw - sent
+  local saved=$((raw - sent))
+
+  local days
+  days=$(daily_rows)
+
+  cat <<EOF
+Quota going $(ratio "$raw" "$sent")× further this week
+
+ $(label "original")$(amount "$raw" ) tokens  $(sparkline "$days" "$RAW_COLUMN")
+ $(label "with RTK")$(amount "$sent") tokens  $(sparkline "$days" "$SENT_COLUMN")
+ ────────────────
+ $(label saved)$(amount "$saved") tokens  ($(percent "$saved" "$raw")%)
+
+ across $(commands_of "$row") commands
+EOF
+}
+
+# Daily columns: date,commands,input_tokens,output_tokens,saved_tokens,savings_pct,total_time_ms,avg_time_ms
+RAW_COLUMN=3
+SENT_COLUMN=4
+
+raw_tokens() {
+  cut -d, -f4 <<<"$1"
+}
+
+sent_tokens() {
+  cut -d, -f5 <<<"$1"
+}
+
+commands_of() {
+  cut -d, -f3 <<<"$1"
+}
+
+avg_ms_of() {
+  cut -d, -f9 <<<"$1"
+}
+
+# How much further the quota stretches, e.g. 4726284 2085322 -> 2.3
+ratio() {
+  local raw=$1 sent=$2
+
+  awk -v raw="$raw" -v sent="$sent" \
+    'BEGIN { if (sent == 0) print "∞"; else printf "%.1f", raw / sent }'
+}
+
+percent() {
+  local part=$1 whole=$2
+
+  awk -v part="$part" -v whole="$whole" 'BEGIN { printf "%.1f", 100 * part / whole }'
+}
+
+label() {
+  printf '%-10s' "$1"
+}
+
+amount() {
+  printf '%6s' "$(si "$1")"
+}
+
+si() { # e.g. 2630910 -> 2.6M
+  numfmt --to=si --format='%.1f' "$1"
+}
+
+daily_rows() {
+  rtk gain --daily --format csv 2>/dev/null || true
+}
+
+# Both series share one scale, so the gap between the two rows reads as the ratio
+sparkline() {
+  local days=$1 column=$2
+
+  local quietest busiest value
+  quietest=$(quietest_day "$days")
+  busiest=$(busiest_day "$days")
+
+  for value in $(week_values "$days" "$column"); do
+    block "$value" "$quietest" "$busiest"
+  done
+}
+
+# Raw is never below sent, so the busiest raw day caps both series
+busiest_day() {
+  local days=$1
+
+  week_values "$days" "$RAW_COLUMN" | sort -n | tail -1
+}
+
+# Floor the scale at the lightest real day, else log() squashes every bar together
+quietest_day() {
+  local days=$1
+
+  {
+    week_values "$days" "$RAW_COLUMN"
+    week_values "$days" "$SENT_COLUMN"
+  } | grep -v '^0$' | sort -n | head -1
+}
+
+week_values() {
+  local days=$1 column=$2
+
+  local day
+  for day in $(last_7_days); do
+    day_value "$days" "$day" "$column"
+  done
+}
+
+last_7_days() {
+  local ago
+  for ago in 6 5 4 3 2 1 0; do
+    date -d "-$ago days" +%F
+  done
+}
+
+# A day with no row means no commands ran, which counts as zero tokens
+day_value() {
+  local days=$1 day=$2 column=$3
+
+  local value
+  value=$(grep "^$day," <<<"$days" | cut -d, -f"$column" || true)
+
+  echo "${value:-0}"
+}
+
+# Log scale, since a single heavy day would otherwise flatten the rest
+block() {
+  local value=$1 quietest=$2 busiest=$3
+  local blocks=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+
+  printf '%s' "${blocks[$(block_level "$value" "$quietest" "$busiest")]}"
+}
+
+block_level() {
+  local value=$1 quietest=$2 busiest=$3
+
+  awk -v value="$value" -v quietest="$quietest" -v busiest="$busiest" 'BEGIN {
+    if (value <= 0 || quietest <= 0) { print 0; exit }
+
+    span = log(busiest) - log(quietest)
+    if (span <= 0) { print 7; exit }
+
+    print int(7 * (log(value) - log(quietest)) / span + 0.5)
+  }'
+}
+
+render() {
+  local text=$1 tooltip=$2 class=$3
+
+  jq --null-input --compact-output \
+    --arg text "$text" \
+    --arg tooltip "$tooltip" \
+    --arg class "$class" \
+    '{$text, $tooltip, $class}'
+}
+
+main "$@"

@@ -1,0 +1,19 @@
+/*
+ * Copyright (c) 2026 Joseph Hale
+ *
+ * This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/.
+ */
+
+#custom-rtk-gain {
+  margin-right: 13px;
+  font-size: 11px;
+}
+
+/* Collapse the module entirely when there is nothing to report */
+#custom-rtk-gain.empty {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
